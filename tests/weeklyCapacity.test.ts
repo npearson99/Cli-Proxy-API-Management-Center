@@ -10,9 +10,9 @@
 import { describe, expect, test } from 'bun:test';
 import {
   scopedWeeklyHeadroom,
-  summarizeWeeklyCapacity,
+  summarizeCapacity,
   weeklyHeadroom,
-  type WeeklyCapacityRow,
+  type CapacityRow,
 } from '@/features/quota/weeklyCapacity';
 import { buildClaudeQuotaWindows } from '@/features/quota/providers/claude/data';
 import type { QuotaProviderType } from '@/features/quota/providers/types';
@@ -315,7 +315,7 @@ describe('weeklyHeadroom — Kimi and Antigravity', () => {
   });
 });
 
-describe('summarizeWeeklyCapacity', () => {
+describe('summarizeCapacity', () => {
   const entry = (type: QuotaProviderType, name: string) => ({ file: { name }, type });
 
   const fleet = [
@@ -333,9 +333,9 @@ describe('summarizeWeeklyCapacity', () => {
   };
 
   const summarize = (entries: typeof fleet) =>
-    summarizeWeeklyCapacity(entries, (item) => quotas[item.file.name]);
+    summarizeCapacity(entries, (item) => quotas[item.file.name]);
 
-  const rowFor = (rows: WeeklyCapacityRow[], provider: QuotaProviderType) =>
+  const rowFor = (rows: CapacityRow[], provider: QuotaProviderType) =>
     rows.find((row) => row.provider === provider);
 
   test('sums remaining fractions into account-equivalents', () => {
@@ -384,7 +384,7 @@ describe('summarizeWeeklyCapacity', () => {
       f3: claude([{ id: 'seven-day', usedPercent: 0, periodHours: WEEK }]),
     };
     const row = rowFor(
-      summarizeWeeklyCapacity(fable, (item) => fableQuotas[item.file.name]).rows,
+      summarizeCapacity(fable, (item) => fableQuotas[item.file.name]).rows,
       'claude'
     );
     expect(row?.measured).toBe(3);
@@ -403,7 +403,7 @@ describe('summarizeWeeklyCapacity', () => {
       ]),
     };
     const row = rowFor(
-      summarizeWeeklyCapacity(
+      summarizeCapacity(
         [entry('claude', 'f1'), entry('claude', 'f2')],
         (item) => quotas[item.file.name]
       ).rows,
@@ -441,7 +441,7 @@ describe('summarizeWeeklyCapacity', () => {
       z: claude([], 'idle'),
     };
     const summarizeWith = (entries: { file: { name: string }; type: QuotaProviderType }[]) =>
-      summarizeWeeklyCapacity(entries, (item) => offQuotas[item.file.name]);
+      summarizeCapacity(entries, (item) => offQuotas[item.file.name]);
 
     test('add nothing to any figure, Fable included, and are counted apart', () => {
       const withFable = [
@@ -474,5 +474,56 @@ describe('summarizeWeeklyCapacity', () => {
       const row = rowFor(summarizeWith([off('codex', 'y')]).rows, 'codex');
       expect(row).toMatchObject({ accountsFree: 0, measured: 0, total: 0, disabled: 1 });
     });
+  });
+});
+
+describe('five-hour capacity', () => {
+  const gemini = (week: number, short?: number) => ({
+    status: 'success',
+    groups: [
+      { label: 'Claude and GPT Models', buckets: [{ periodHours: 5, remainingFraction: 0 }] },
+      {
+        label: 'Gemini Models',
+        buckets: [
+          { id: 'gemini-weekly', periodHours: WEEK, remainingFraction: week },
+          { id: 'gemini-5h', periodHours: 5, remainingFraction: short },
+        ],
+      },
+    ],
+  });
+  test('counts only Gemini quota clearing both floors and keeps missing readings separate', () => {
+    const fleet = [
+      gemini(0.006, 1),
+      gemini(1, 0.001),
+      gemini(0.015, 0.02),
+      gemini(0.1, 0.8),
+      gemini(1),
+      gemini(1, 1),
+    ].map((quota, i) => ({
+      type: 'antigravity' as const,
+      file: { name: String(i), disabled: i === 5 },
+      quota,
+    }));
+    const summary = summarizeCapacity(fleet, (item) => item.quota, 'fiveHour');
+    expect(summary.partial).toBe(true);
+    expect(summary.rows[0]).toMatchObject({ measured: 4, total: 5, disabled: 1, scoped: [] });
+    expect(summary.rows[0].accountsFree).toBeCloseTo(0.82);
+  });
+  test('only counts the account-wide five-hour row for Claude and Codex', () => {
+    const fleet = (['claude', 'codex', 'xai'] as const).map((type) => ({
+      type,
+      file: { name: type },
+    }));
+    const summary = summarizeCapacity(
+      fleet,
+      () =>
+        claude([
+          { id: 'seven-day', periodHours: WEEK, usedPercent: 5 },
+          { id: 'code-review-five-hour', periodHours: 5, usedPercent: 99 },
+          { id: 'five-hour', periodHours: 5, usedPercent: 75 },
+        ]),
+      'fiveHour'
+    );
+    expect(summary.rows.map((row) => row.accountsFree)).toEqual([0.25, 0.25]);
   });
 });

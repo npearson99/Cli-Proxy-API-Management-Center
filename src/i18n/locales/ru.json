@@ -1206,6 +1206,8 @@
     "sort_default": "По провайдерам",
     "sort_soonest": "Сначала ближайшее восстановление",
     "sort_weekly": "Сначала ближайший недельный сброс",
+    "capacity_five_hour": "Остаток 5-часового лимита",
+    "capacity_gemini_note": "Только Gemini · остаток ≥2% за 5 часов и ≥1,5% за 7 дней",
     "capacity_title": "Остаток 7-дневного лимита",
     "capacity_accounts_one": "{{free}} из {{count}} аккаунта",
     "capacity_accounts_few": "{{free}} из {{count}} аккаунтов",

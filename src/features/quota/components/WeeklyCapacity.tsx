@@ -6,12 +6,13 @@ import {
   isThemeSurfaceIconProvider,
   type ResolvedTheme,
 } from '@/features/authFiles/constants';
-import type { WeeklyCapacityRow, WeeklyCapacitySummary } from '../weeklyCapacity';
+import type { CapacityRow, CapacitySummary } from '../weeklyCapacity';
 import { QUOTA_PROGRESS_HIGH_THRESHOLD, QUOTA_PROGRESS_MEDIUM_THRESHOLD } from './QuotaMeter';
 import styles from './WeeklyCapacity.module.scss';
 
-export type WeeklyCapacityProps = {
-  summary: WeeklyCapacitySummary;
+export type CapacityStripProps = {
+  summary: CapacitySummary;
+  fiveHour?: boolean;
   resolvedTheme: ResolvedTheme;
 };
 
@@ -27,7 +28,7 @@ export type WeeklyCapacityProps = {
  */
 const formatAccounts = (value: number) => value.toFixed(1);
 
-type Figure = Pick<WeeklyCapacityRow, 'accountsFree' | 'measured'>;
+type Figure = Pick<CapacityRow, 'accountsFree' | 'measured'>;
 
 /** Same remaining-share cut points as the card meters below, so the two agree. */
 const toneFor = (figure: Figure): string => {
@@ -52,15 +53,18 @@ function AccountsFigure({ figure, className }: { figure: Figure; className: stri
   );
 }
 
-export function WeeklyCapacity({ summary, resolvedTheme }: WeeklyCapacityProps) {
+export function CapacityStrip({ summary, resolvedTheme, fiveHour }: CapacityStripProps) {
   const { t } = useTranslation();
 
   if (summary.rows.length === 0) return null;
 
+  const title = t(
+    fiveHour ? 'quota_management.capacity_five_hour' : 'quota_management.capacity_title'
+  );
   return (
-    <section className={styles.strip} data-reveal aria-label={t('quota_management.capacity_title')}>
+    <section className={styles.strip} data-reveal aria-label={title}>
       <div className={styles.heading}>
-        <span className={styles.title}>{t('quota_management.capacity_title')}</span>
+        <span className={styles.title}>{title}</span>
         {summary.partial && (
           <span className={styles.partialHint}>{t('quota_management.capacity_partial')}</span>
         )}
@@ -101,6 +105,9 @@ export function WeeklyCapacity({ summary, resolvedTheme }: WeeklyCapacityProps) 
                   </span>
                 ) : (
                   <AccountsFigure figure={row} className={styles.value} />
+                )}
+                {fiveHour && row.provider === 'antigravity' && row.measured > 0 && (
+                  <span className={styles.note}>{t('quota_management.capacity_gemini_note')}</span>
                 )}
                 {row.scoped.map((scope) => (
                   <span key={scope.id} className={styles.scoped}>

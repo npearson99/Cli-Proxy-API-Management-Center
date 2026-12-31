@@ -36,7 +36,7 @@ import { ProviderTabs } from '@/features/authFiles/components/ProviderTabs';
 import { QuotaHeader } from './components/QuotaHeader';
 import { QuotaCard } from './components/QuotaCard';
 import { QuotaTimeline } from './components/QuotaTimeline';
-import { WeeklyCapacity } from './components/WeeklyCapacity';
+import { CapacityStrip } from './components/WeeklyCapacity';
 import { BankedResets } from './components/BankedResets';
 import {
   CARD_ENTRANCE_BUDGET_MS,
@@ -61,7 +61,7 @@ import { seedDerivedQuota } from './derivedSeed';
 import { quotaFetchQueueFor } from './fetchQueue';
 import { freeReadsAskedIn, scheduleFreeReads } from './supplement';
 import { QUOTA_SORT_KEY_RESOLVERS } from './resetSchedule';
-import { summarizeWeeklyCapacity } from './weeklyCapacity';
+import { summarizeCapacity } from './weeklyCapacity';
 import { summarizeBankedResets } from './bankedResets';
 import { QUOTA_ADAPTERS, getQuotaMap, getQuotaSetter, type QuotaCardState } from './providers';
 import type { QuotaProviderType } from './providers/types';
@@ -211,7 +211,11 @@ export function QuotaPage() {
   // whole filtered set, and a per-page total would change under the pager while
   // the fleet did not.
   const weeklyCapacity = useMemo(
-    () => summarizeWeeklyCapacity(filteredEntries, getQuota),
+    () => summarizeCapacity(filteredEntries, getQuota),
+    [filteredEntries, getQuota]
+  );
+  const fiveHourCapacity = useMemo(
+    () => summarizeCapacity(filteredEntries, getQuota, 'fiveHour'),
     [filteredEntries, getQuota]
   );
   const bankedResets = useMemo(
@@ -374,7 +378,10 @@ export function QuotaPage() {
           </div>
         </div>
 
-        {!loading && <WeeklyCapacity summary={weeklyCapacity} resolvedTheme={resolvedTheme} />}
+        {!loading && (
+          <CapacityStrip fiveHour summary={fiveHourCapacity} resolvedTheme={resolvedTheme} />
+        )}
+        {!loading && <CapacityStrip summary={weeklyCapacity} resolvedTheme={resolvedTheme} />}
         {!loading && <BankedResets summary={bankedResets} />}
 
         {error && (

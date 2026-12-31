@@ -89,6 +89,7 @@ const asFraction = (usedPercent: number | null): number | null => {
 };
 
 interface WindowLike {
+  remainingFraction?: number;
   id?: string;
   usedPercent?: number | null;
   periodHours?: number | null;
@@ -122,6 +123,50 @@ const leastHeadroom = (values: readonly (number | null)[]): number | null => {
   const usable = values.filter((value): value is number => value !== null);
   return usable.length === 0 ? null : Math.min(...usable);
 };
+
+type CapacityPeriod = 'weekly' | 'fiveHour';
+type Group = { label?: string; buckets?: WindowLike[] };
+
+const antigravityGroups = (quota: unknown) => (quota as { groups?: Group[] }).groups ?? [];
+
+function bucketHeadroom(buckets: WindowLike[], period: CapacityPeriod) {
+  const rows =
+    period === 'weekly'
+      ? weeklyWindows(buckets)
+      : buckets.filter((bucket) => normalizeNumberValue(bucket.periodHours) === 5);
+  return leastHeadroom(
+    rows.map((bucket) => {
+      const remaining = normalizeNumberValue(bucket.remainingFraction);
+      return remaining === null ? null : Math.min(1, Math.max(0, remaining));
+    })
+  );
+}
+
+// Match cpa-route's Gemini routing floors. A weekly percentage and a five-hour
+// percentage have different denominators, so never take the minimum of the two.
+const GEMINI_WEEKLY_FLOOR = 0.015;
+const GEMINI_FIVE_HOUR_FLOOR = 0.02;
+
+function fiveHourHeadroom(provider: QuotaProviderType, quota: unknown): number | null {
+  if (!isFetched(quota)) return null;
+  if (provider === 'antigravity') {
+    const groups = antigravityGroups(quota);
+    const gemini =
+      groups.find((group) =>
+        group.buckets?.some((bucket) => /^gemini-(weekly|5h)$/i.test(bucket.id ?? ''))
+      ) ?? groups.find((group) => /gemini/i.test(group.label ?? ''));
+    if (!gemini?.buckets) return null;
+    const weekly = bucketHeadroom(gemini.buckets, 'weekly');
+    const short = bucketHeadroom(gemini.buckets, 'fiveHour');
+    if (weekly === null || short === null) return null;
+    return weekly < GEMINI_WEEKLY_FLOOR || short < GEMINI_FIVE_HOUR_FLOOR ? 0 : short;
+  }
+  const rows = (quota as { windows?: WindowLike[] }).windows ?? [];
+  const row = rows.find(
+    (item) => item.id === 'five-hour' && normalizeNumberValue(item.periodHours) === 5
+  );
+  return row ? asFraction(normalizeNumberValue(row.usedPercent)) : null;
+}
 
 /**
  * Remaining share (0..1) of one credential's account-wide 7-day limit, or null
@@ -163,17 +208,9 @@ export function weeklyHeadroom(provider: QuotaProviderType, quota: unknown): num
   }
 
   if (provider === 'antigravity') {
-    const buckets = ((quota as { groups?: { buckets?: WindowLike[] }[] }).groups ?? []).flatMap(
-      (group) => group.buckets ?? []
-    );
-    return leastHeadroom(
-      weeklyWindows(buckets).map((bucket) => {
-        // Antigravity already reports what is left, so it needs no inversion.
-        const remaining = normalizeNumberValue(
-          (bucket as { remainingFraction?: number }).remainingFraction
-        );
-        return remaining === null ? null : Math.min(1, Math.max(0, remaining));
-      })
+    return bucketHeadroom(
+      antigravityGroups(quota).flatMap((group) => group.buckets ?? []),
+      'weekly'
     );
   }
 
@@ -233,11 +270,11 @@ export interface WeeklyCapacityScopedRow extends ScopedWeeklyRowSpec {
   ownRows: number;
 }
 
-export interface WeeklyCapacityRow {
+export interface CapacityRow {
   provider: QuotaProviderType;
-  /** Sum of remaining weekly fractions across measured credentials. */
+  /** Sum of remaining fractions across measured credentials. */
   accountsFree: number;
-  /** Credentials whose weekly headroom could be read. */
+  /** Credentials whose headroom could be read. */
   measured: number;
   /** Enabled credentials of this provider in the current filter. */
   total: number;
@@ -251,14 +288,14 @@ export interface WeeklyCapacityRow {
   scoped: WeeklyCapacityScopedRow[];
 }
 
-export interface WeeklyCapacitySummary {
-  rows: WeeklyCapacityRow[];
-  /** True when at least one credential in scope has no weekly reading yet. */
+export interface CapacitySummary {
+  rows: CapacityRow[];
+  /** True when at least one credential in scope has no reading yet. */
   partial: boolean;
 }
 
 /**
- * Per-provider weekly headroom over exactly the credentials handed in.
+ * Per-provider headroom over exactly the credentials handed in.
  *
  * The caller passes the *filtered* entries, so the summary follows the page's
  * provider tab without knowing that tabs exist. Providers with no credentials
@@ -269,24 +306,28 @@ export interface WeeklyCapacitySummary {
  */
 type CapacityEntry = { file: { name: string; disabled?: unknown }; type: QuotaProviderType };
 
-export function summarizeWeeklyCapacity<E extends CapacityEntry>(
+export function summarizeCapacity<E extends CapacityEntry>(
   entries: readonly E[],
-  quotaFor: (entry: E) => unknown
-): WeeklyCapacitySummary {
-  const byProvider = new Map<QuotaProviderType, WeeklyCapacityRow>();
+  quotaFor: (entry: E) => unknown,
+  period: CapacityPeriod = 'weekly'
+): CapacitySummary {
+  const byProvider = new Map<QuotaProviderType, CapacityRow>();
 
   for (const entry of entries) {
+    if (period === 'fiveHour' && !['antigravity', 'claude', 'codex'].includes(entry.type)) continue;
     const row = byProvider.get(entry.type) ?? {
       provider: entry.type,
       accountsFree: 0,
       measured: 0,
       total: 0,
       disabled: 0,
-      scoped: (MODEL_SCOPED_WEEKLY_ROWS[entry.type] ?? []).map((spec) => ({
-        ...spec,
-        accountsFree: 0,
-        ownRows: 0,
-      })),
+      scoped: (period === 'weekly' ? (MODEL_SCOPED_WEEKLY_ROWS[entry.type] ?? []) : []).map(
+        (spec) => ({
+          ...spec,
+          accountsFree: 0,
+          ownRows: 0,
+        })
+      ),
     };
     byProvider.set(entry.type, row);
     if (isDisabledAuthFile(entry.file)) {
@@ -295,7 +336,8 @@ export function summarizeWeeklyCapacity<E extends CapacityEntry>(
     }
     row.total += 1;
     const quota = quotaFor(entry);
-    const headroom = weeklyHeadroom(entry.type, quota);
+    const headroom =
+      period === 'weekly' ? weeklyHeadroom(entry.type, quota) : fiveHourHeadroom(entry.type, quota);
     if (headroom !== null) {
       row.accountsFree += headroom;
       row.measured += 1;

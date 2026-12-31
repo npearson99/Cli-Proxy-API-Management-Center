@@ -1213,6 +1213,8 @@
     "sort_default": "按提供商分组",
     "sort_soonest": "最快恢复优先",
     "sort_weekly": "7 天重置最早优先",
+    "capacity_five_hour": "5 小时剩余额度",
+    "capacity_gemini_note": "仅限 Gemini · 5 小时剩余 ≥2%，且 7 天剩余 ≥1.5%",
     "capacity_title": "7 天剩余额度",
     "capacity_accounts_other": "{{count}} 个账号中剩 {{free}} 个",
     "capacity_unmeasured_other": "{{count}} 个未加载",
