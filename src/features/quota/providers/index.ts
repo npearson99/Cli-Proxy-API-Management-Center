@@ -10,7 +10,7 @@ import type { TFunction } from 'i18next';
 import { useQuotaStore } from '@/stores';
 import type { AuthFileItem } from '@/types';
 import type { QuotaBodyProps } from '../types';
-import type { QuotaProviderType, QuotaStore } from './types';
+import type { QuotaProviderType, QuotaResetDescription, QuotaStore } from './types';
 import { ANTIGRAVITY_CONFIG } from './antigravity/data';
 import { AntigravityQuotaBody } from './antigravity/AntigravityQuotaBody';
 import { CLAUDE_CONFIG } from './claude/data';
@@ -27,6 +27,10 @@ export interface QuotaCardState {
   status: 'idle' | 'loading' | 'success' | 'error';
   error?: string;
   errorStatus?: number;
+  /** Set only on a card built by `deriveQuota`; see ClaudeQuotaState.observedAtMs. */
+  observedAtMs?: number;
+  /** Set on an error a prime painted. Nobody asked for that read, so a seed replaces it. */
+  primeFailed?: boolean;
 }
 
 export interface QuotaAdapter {
@@ -34,8 +38,19 @@ export interface QuotaAdapter {
   i18nPrefix: string;
   filterFn: (file: AuthFileItem) => boolean;
   fetchQuota: (file: AuthFileItem, t: TFunction) => Promise<unknown>;
-  resetQuota?: (file: AuthFileItem, t: TFunction) => Promise<unknown>;
+  deriveQuota?: (file: AuthFileItem, t: TFunction) => QuotaCardState | null;
+  primeQuota?: (file: AuthFileItem, t: TFunction) => Promise<unknown>;
+  resetQuota?: (file: AuthFileItem, t: TFunction, option?: unknown) => Promise<unknown>;
   canResetQuota?: (quota: QuotaCardState) => boolean;
+  describeReset?: (
+    file: AuthFileItem,
+    quota: QuotaCardState,
+    t: TFunction
+  ) => QuotaResetDescription | null;
+  describeResetSuccess?: (file: AuthFileItem, data: unknown, t: TFunction) => string;
+  supplementQuota?: (file: AuthFileItem, t: TFunction) => Promise<Partial<QuotaCardState>>;
+  needsSupplement?: (quota: QuotaCardState) => boolean;
+  carrySupplement?: (from: QuotaCardState, to: QuotaCardState) => QuotaCardState;
   storeSelector: (state: QuotaStore) => Record<string, QuotaCardState>;
   storeSetter: keyof QuotaStore;
   buildLoadingState: () => QuotaCardState;

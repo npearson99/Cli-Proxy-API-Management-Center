@@ -15,6 +15,7 @@ import type {
 } from '@/types';
 import { apiCallApi, getApiCallErrorMessage } from '@/services/api';
 import {
+  CODEX_ACCOUNT_WIDE_WINDOW_ID,
   CODEX_RATE_LIMIT_RESET_CREDITS_URL,
   CODEX_RATE_LIMIT_RESET_CREDITS_CONSUME_URL,
   CODEX_USAGE_URL,
@@ -27,13 +28,13 @@ import {
   parseOffsetSecondsToMs,
   periodHoursFromSeconds,
   resolveResetMs,
+  WEEKLY_PERIOD_HOURS,
   resolveCodexChatgptAccountId,
   resolveCodexPlanType,
   resolveCodexSubscriptionActiveUntil,
   formatCodexResetLabel,
   createStatusError,
   isCodexFile,
-  isDisabledAuthFile,
 } from '@/utils/quota';
 import { normalizeAuthIndex } from '@/utils/authIndex';
 import type { QuotaProviderData } from '../types';
@@ -67,7 +68,7 @@ export const buildCodexQuotaWindows = (
   const MAX_MONTH_SECONDS = 31 * 24 * 60 * 60;
   const WINDOW_META = {
     codeFiveHour: { id: 'five-hour', labelKey: 'codex_quota.primary_window' },
-    codeWeekly: { id: 'weekly', labelKey: 'codex_quota.secondary_window' },
+    codeWeekly: { id: CODEX_ACCOUNT_WIDE_WINDOW_ID, labelKey: 'codex_quota.secondary_window' },
     codeMonthly: { id: 'monthly', labelKey: 'codex_quota.team_secondary_window' },
     codeReviewFiveHour: {
       id: 'code-review-five-hour',
@@ -96,7 +97,10 @@ export const buildCodexQuotaWindows = (
     labelParams: Record<string, string | number> | undefined,
     window?: CodexUsageWindow | null,
     limitReached?: boolean,
-    allowed?: boolean
+    allowed?: boolean,
+    // Legacy payloads state no limit_window_seconds; the meta that classified
+    // the window already decided what it is, so rank and timeline follow it.
+    fallbackPeriodHours: number | null = null
   ) => {
     if (!window) return;
     const resetLabel = formatCodexResetLabel(window);
@@ -107,9 +111,9 @@ export const buildCodexQuotaWindows = (
     const resetAtMs =
       resolveResetMs([window.reset_at, window.resetAt]) ??
       parseOffsetSecondsToMs(window.reset_after_seconds ?? window.resetAfterSeconds, Date.now());
-    const periodHours = periodHoursFromSeconds(
-      window.limit_window_seconds ?? window.limitWindowSeconds
-    );
+    const periodHours =
+      periodHoursFromSeconds(window.limit_window_seconds ?? window.limitWindowSeconds) ??
+      fallbackPeriodHours;
     windows.push({
       id,
       label,
@@ -202,7 +206,10 @@ export const buildCodexQuotaWindows = (
     undefined,
     rateWindows.weeklyWindow,
     rawLimitReached,
-    rawAllowed
+    rawAllowed,
+    // Safe unconditionally: the monthly meta is only ever chosen off stated
+    // seconds, so the fallback can only reach a weekly-classified window.
+    WEEKLY_PERIOD_HOURS
   );
 
   const codeReviewWindows = pickClassifiedWindows(codeReviewLimit);
@@ -229,7 +236,8 @@ export const buildCodexQuotaWindows = (
     undefined,
     codeReviewWindows.weeklyWindow,
     codeReviewLimitReached,
-    codeReviewAllowed
+    codeReviewAllowed,
+    WEEKLY_PERIOD_HOURS
   );
 
   const normalizeWindowId = (raw: string) =>
@@ -275,7 +283,8 @@ export const buildCodexQuotaWindows = (
         { name: limitName },
         additionalWindows.weeklyWindow,
         additionalLimitReached,
-        additionalAllowed
+        additionalAllowed,
+        WEEKLY_PERIOD_HOURS
       );
     });
   }
@@ -451,7 +460,7 @@ const resetCodexQuota = async (file: AuthFileItem, t: TFunction): Promise<CodexQ
 export const CODEX_CONFIG: QuotaProviderData<CodexQuotaState, CodexQuotaData> = {
   type: 'codex',
   i18nPrefix: 'codex_quota',
-  filterFn: (file) => isCodexFile(file) && !isDisabledAuthFile(file),
+  filterFn: isCodexFile,
   fetchQuota: fetchCodexQuota,
   resetQuota: resetCodexQuota,
   canResetQuota: (quota) => (quota.rateLimitResetCreditsAvailableCount ?? 0) > 0,

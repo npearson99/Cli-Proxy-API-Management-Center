@@ -18,7 +18,7 @@ import type {
   XaiProductUsageSummary,
 } from '@/types';
 import { normalizeNumberValue, normalizeQuotaFraction, normalizeStringValue } from './parsers';
-import { parseOffsetSecondsToMs, resolveResetMs } from './resetInstants';
+import { WEEKLY_PERIOD_HOURS, parseOffsetSecondsToMs, resolveResetMs } from './resetInstants';
 
 const ANTIGRAVITY_BUCKET_WINDOW_ORDER = new Map<string, number>([
   ['5h', 0],
@@ -58,7 +58,7 @@ function antigravityPeriodHours(window: string | undefined): number | null {
       return 5;
     case 'weekly':
     case 'week':
-      return 24 * 7;
+      return WEEKLY_PERIOD_HOURS;
     default:
       return null;
   }
@@ -78,19 +78,28 @@ export function buildAntigravityQuotaGroups(
       const buckets = Array.isArray(group.buckets) ? group.buckets : [];
       const parsedBuckets = buckets
         .map((bucket, bucketIndex): AntigravityQuotaBucket | null => {
-          const remainingFraction = normalizeQuotaFraction(
-            bucket.remainingFraction ?? bucket.remaining_fraction
-          );
-          if (remainingFraction === null) return null;
-
-          const window = normalizeStringValue(bucket.window) ?? undefined;
-          const rawId =
-            normalizeStringValue(bucket.bucketId ?? bucket.bucket_id) ??
-            `${groupId}-${window ?? `bucket-${bucketIndex + 1}`}`;
-          const label = normalizeStringValue(bucket.displayName ?? bucket.display_name) ?? rawId;
-
           const resetTime =
             normalizeStringValue(bucket.resetTime ?? bucket.reset_time) ?? undefined;
+          const resetAtMs = resolveResetMs([resetTime]);
+          const fraction = bucket.remainingFraction ?? bucket.remaining_fraction;
+          // ProtoJSON can omit a zero. Require independent evidence of a real
+          // limit so an incomplete response doesn't look exhausted.
+          const remainingFraction =
+            fraction == null && (resetAtMs !== null || bucket.disabled === true)
+              ? 0
+              : normalizeQuotaFraction(fraction);
+          if (remainingFraction === null) return null;
+
+          const bucketId = normalizeStringValue(bucket.bucketId ?? bucket.bucket_id);
+          const suppliedWindow = normalizeStringValue(bucket.window)?.trim();
+          const canonical = bucketId?.toLowerCase();
+          let window = suppliedWindow;
+          if (canonical === 'gemini-5h') window = '5h';
+          else if (canonical === 'gemini-weekly') window = 'weekly';
+          else if (suppliedWindow?.toLowerCase() === 'short') window = '5h';
+          else if (suppliedWindow?.toLowerCase() === '7d') window = 'weekly';
+          const rawId = bucketId ?? `${groupId}-${window ?? `bucket-${bucketIndex + 1}`}`;
+          const label = normalizeStringValue(bucket.displayName ?? bucket.display_name) ?? rawId;
 
           return {
             id: rawId,
@@ -99,7 +108,7 @@ export function buildAntigravityQuotaGroups(
             remainingFraction,
             resetTime,
             description: normalizeStringValue(bucket.description) ?? undefined,
-            resetAtMs: resolveResetMs([resetTime]),
+            resetAtMs,
             periodHours: antigravityPeriodHours(window),
           };
         })
@@ -278,8 +287,12 @@ function kimiPeriodHours(
   }
 
   const text = (label ?? '').toLowerCase();
+  // Weekly before daily: "7-day" spellings contain "day" and would otherwise
+  // classify as a 24h window, hiding the row from the weekly sort.
+  if (text.includes('weekly') || text.includes('week') || /7[-\s]?day/.test(text)) {
+    return WEEKLY_PERIOD_HOURS;
+  }
   if (text.includes('daily') || text.includes('day')) return 24;
-  if (text.includes('weekly') || text.includes('week')) return 24 * 7;
   if (text.includes('monthly') || text.includes('month')) return 24 * 30;
   if (text.includes('5h') || text.includes('hour')) return 5;
   return null;

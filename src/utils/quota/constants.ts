@@ -66,27 +66,20 @@ export const ANTIGRAVITY_QUOTA_URLS = [
 export const ANTIGRAVITY_CODE_ASSIST_URL =
   'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist';
 
-export const ANTIGRAVITY_CLI_VERSION = '1.0.13';
-export const ANTIGRAVITY_CLIENT_NAME = 'aidev_client';
-export const ANTIGRAVITY_CLIENT_PLATFORM = {
-  osType: 'darwin',
-  arch: 'arm64',
-} as const;
+// Keep aligned with the backend Antigravity Hub UA (internal/misc/antigravity_version.go):
+// Cloud Code omits Gemini quota groups and rejects newer models for clients below 2.23.0.
+export const ANTIGRAVITY_HUB_VERSION = '2.36.0';
+export const ANTIGRAVITY_HUB_PLATFORM = 'darwin/arm64';
 
 type AntigravityUserAgentOptions = {
   version?: string;
-  clientName?: string;
-  osType?: string;
-  arch?: string;
+  platform?: string;
 };
 
 export const buildAntigravityUserAgent = ({
-  version = ANTIGRAVITY_CLI_VERSION,
-  clientName = ANTIGRAVITY_CLIENT_NAME,
-  osType = ANTIGRAVITY_CLIENT_PLATFORM.osType,
-  arch = ANTIGRAVITY_CLIENT_PLATFORM.arch,
-}: AntigravityUserAgentOptions = {}) =>
-  `antigravity/cli/${version} (${clientName}; os_type=${osType}; arch=${arch})`;
+  version = ANTIGRAVITY_HUB_VERSION,
+  platform = ANTIGRAVITY_HUB_PLATFORM,
+}: AntigravityUserAgentOptions = {}) => `antigravity/hub/${version} ${platform}`;
 
 export const ANTIGRAVITY_USER_AGENT = buildAntigravityUserAgent();
 
@@ -107,9 +100,40 @@ export const CLAUDE_REQUEST_HEADERS = {
   'anthropic-beta': 'oauth-2025-04-20',
 };
 
+/**
+ * The usage endpoint with the reset program's status block. It is a separate request
+ * from CLAUDE_USAGE_URL on purpose: the fork's server-side quota refresh reconciles
+ * routing only on a GET of that exact URL, so the canonical read stays as it is.
+ */
+export const CLAUDE_RESET_STATUS_URL = `${CLAUDE_USAGE_URL}?cedar_ember=1&skip_spend=1`;
+export const CLAUDE_RESET_PROGRAM = 'cedar_ember';
+export const claudeResetClaimUrl = (organizationUuid: string) =>
+  `https://api.anthropic.com/api/organizations/${organizationUuid}/reset_rate_limits`;
+
+/**
+ * Anthropic reports reset grants only to a caller that identifies as the Claude Code
+ * CLI, and gates them on its version: 2.1.220 reads `ineligible_reason: cli_version`.
+ * 2.1.321 is the release that shipped Fable 5.2 and its launch resets (2026-11-09).
+ */
+export const CLAUDE_RESET_HEADERS = {
+  Authorization: 'Bearer $TOKEN$',
+  'anthropic-beta': 'oauth-2025-04-20',
+  'anthropic-version': '2023-06-01',
+  'anthropic-client-platform': 'claude_code_cli',
+  'x-app': 'cli',
+  Accept: 'application/json',
+  'User-Agent': 'claude-cli/2.1.321 (external, cli)',
+};
+
+/** The window that governs a Claude seat's overall weekly capacity. */
+export const CLAUDE_ACCOUNT_WIDE_WINDOW_ID = 'seven-day';
+/** Fable's own weekly window, built from `limits[]` or the legacy `iguana_necktie` key. */
+export const CLAUDE_FABLE_WINDOW_ID = 'seven-day-fable';
+export const CLAUDE_FABLE_WINDOW_LABEL_KEY = 'claude_quota.seven_day_fable';
+
 export const CLAUDE_USAGE_WINDOW_KEYS = [
   { key: 'five_hour', id: 'five-hour', labelKey: 'claude_quota.five_hour' },
-  { key: 'seven_day', id: 'seven-day', labelKey: 'claude_quota.seven_day' },
+  { key: 'seven_day', id: CLAUDE_ACCOUNT_WIDE_WINDOW_ID, labelKey: 'claude_quota.seven_day' },
   {
     key: 'seven_day_oauth_apps',
     id: 'seven-day-oauth-apps',
@@ -118,10 +142,13 @@ export const CLAUDE_USAGE_WINDOW_KEYS = [
   { key: 'seven_day_opus', id: 'seven-day-opus', labelKey: 'claude_quota.seven_day_opus' },
   { key: 'seven_day_sonnet', id: 'seven-day-sonnet', labelKey: 'claude_quota.seven_day_sonnet' },
   { key: 'seven_day_cowork', id: 'seven-day-cowork', labelKey: 'claude_quota.seven_day_cowork' },
-  { key: 'iguana_necktie', id: 'seven-day-fable', labelKey: 'claude_quota.seven_day_fable' },
+  { key: 'iguana_necktie', id: CLAUDE_FABLE_WINDOW_ID, labelKey: CLAUDE_FABLE_WINDOW_LABEL_KEY },
 ] as const;
 
 // Codex API configuration
+/** The window that governs a Codex account's overall weekly capacity. */
+export const CODEX_ACCOUNT_WIDE_WINDOW_ID = 'weekly';
+
 export const CODEX_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
 export const CODEX_RATE_LIMIT_RESET_CREDITS_URL =
   'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';

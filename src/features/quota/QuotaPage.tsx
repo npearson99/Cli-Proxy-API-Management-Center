@@ -2,10 +2,16 @@
  * 额度查询页：提供商 tabs + 统一卡网格。
  *
  * 保留的行为契约（重设计不改）：
- * - 点击加载：卡片挂载为 idle，额度只在用户点击/刷新时才打上游；
+ * - 免费优先：卡片先用 auth-files 自带的限流表头填满（零上游请求），
+ *   只有用户点击/刷新才真正打上游，且一律经 fetchQueue 限流；
+ *   例外是每卡每代一次的免费读取（见 supplement.ts），同样限流：表头里什么都没有的卡
+ *   （Claude 自代理启动后未服务过的座位）用 primeQuota 一次铺满整卡（窗口 + 储备重置），
+ *   已填充的卡用 supplementQuota 只补表头给不出的数据（Claude 储备重置），两者绝不重复发；
  * - cacheGeneration 会话隔离 + request-id 去重（见 useQuotaBatchLoader）；
  * - 文件列表变化后按 provider 剪枝额度缓存（已删文件不残留）；
- * - useHeaderRefresh 单槽位：本页唯一注册者，全局刷新 = 重取文件列表。
+ * - useHeaderRefresh 单槽位：本页唯一注册者，全局刷新 = 重取文件列表；
+ * - 停用的凭证照样出卡（标 Disabled、排在启用卡之后），可刷新、不可重置，
+ *   不计入 7 天余量与可用的储备重置。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,14 +24,23 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { useHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { useNow } from '@/hooks/useNow';
 import { useRevealGroup } from '@/hooks/motion';
-import { useAuthStore, useQuotaStore, useThemeStore } from '@/stores';
+import {
+  captureQuotaCacheGeneration,
+  commitIfQuotaCacheCurrent,
+  useAuthStore,
+  useQuotaStore,
+  useThemeStore,
+} from '@/stores';
 import type { AuthFileItem, ResolvedTheme } from '@/types';
 import { ProviderTabs } from '@/features/authFiles/components/ProviderTabs';
 import { QuotaHeader } from './components/QuotaHeader';
 import { QuotaCard } from './components/QuotaCard';
 import { QuotaTimeline } from './components/QuotaTimeline';
+import { CapacityStrip } from './components/WeeklyCapacity';
+import { BankedResets } from './components/BankedResets';
 import {
   CARD_ENTRANCE_BUDGET_MS,
+  QUOTA_DEFAULT_SORT_MODE,
   QUOTA_PAGE_SIZE,
   QUOTA_SORT_MODES,
   QUOTA_TAB_ORDER,
@@ -35,13 +50,20 @@ import {
 import {
   buildTabCounts,
   classifyQuotaFiles,
+  countDisabledEntries,
   filterEntriesByTab,
+  isDisabledQuotaEntry,
   paginate,
   sortQuotaEntries,
   type QuotaFileEntry,
 } from './logic';
-import { nextRecoveryMs } from './resetSchedule';
-import { QUOTA_ADAPTERS, getQuotaSetter, type QuotaCardState } from './providers';
+import { seedDerivedQuota } from './derivedSeed';
+import { quotaFetchQueueFor } from './fetchQueue';
+import { freeReadsAskedIn, scheduleFreeReads } from './supplement';
+import { QUOTA_SORT_KEY_RESOLVERS } from './resetSchedule';
+import { summarizeCapacity } from './weeklyCapacity';
+import { summarizeBankedResets } from './bankedResets';
+import { QUOTA_ADAPTERS, getQuotaMap, getQuotaSetter, type QuotaCardState } from './providers';
 import type { QuotaProviderType } from './providers/types';
 import { useQuotaActions } from './hooks/useQuotaActions';
 import { useQuotaBatchLoader } from './hooks/useQuotaBatchLoader';
@@ -67,7 +89,7 @@ export function QuotaPage() {
   const [error, setError] = useState('');
   const [tab, setTab] = useState<QuotaTabId>(() => readQuotaUiState()?.tab ?? 'all');
   const [sortMode, setSortMode] = useState<QuotaSortMode>(
-    () => readQuotaUiState()?.sortMode ?? 'default'
+    () => readQuotaUiState()?.sortMode ?? QUOTA_DEFAULT_SORT_MODE
   );
   const [page, setPage] = useState(1);
   // 页头 + tabs 的入场级联（标题 → meta → 动作 → tabs，级差 70ms）
@@ -125,23 +147,41 @@ export function QuotaPage() {
 
   /* ---------- 归类 / 过滤 / 排序 / 分页 ---------- */
 
-  // 只在「最快恢复优先」下订阅分钟时钟。默认序下不门控的话，pageItems 每分钟
-  // 换一次身份，会反复空转下面那个「刷新全部」的 loading 下降沿 effect。
+  // 只有默认序不订阅分钟时钟；'weekly' / 'soonest' 用它让已过去的重置时刻失效。
+  // 顺序没变时排序 memo 会复用上一次的数组，避免 pageItems 每分钟换身份。
   const tick = useNow(sortMode !== 'default');
   const sortNow = sortMode === 'default' ? 0 : tick;
 
   const entries = useMemo(() => classifyQuotaFiles(files), [files]);
   const tabCounts = useMemo(() => buildTabCounts(entries), [entries]);
+  const disabledCount = useMemo(() => countDisabledEntries(entries), [entries]);
   const filteredEntries = useMemo(() => filterEntriesByTab(entries, tab), [entries, tab]);
 
+  const recoveryMsFor = QUOTA_SORT_KEY_RESOLVERS[sortMode];
   const resolveNextRecovery = useCallback(
-    (entry: QuotaFileEntry) => nextRecoveryMs(entry.type, getQuota(entry), sortNow),
-    [getQuota, sortNow]
+    (entry: QuotaFileEntry) =>
+      recoveryMsFor === null ? null : recoveryMsFor(entry.type, getQuota(entry), sortNow),
+    [getQuota, sortNow, recoveryMsFor]
   );
   // 排序在分页之前：否则「最快恢复」只在当前页内成立。
+  // 顺序先序列化成基元字符串：分钟时钟通常不改变顺序，字符串相等时下面的
+  // memo 不重建数组，pageItems 及其下游（「刷新全部」的下降沿 effect、
+  // 时间线泳道 memo）就不会每分钟换一次身份。
+  const sortedIndexKey = useMemo(() => {
+    const indexOf = new Map(filteredEntries.map((entry, index) => [entry, index]));
+    return sortQuotaEntries(filteredEntries, sortMode, resolveNextRecovery)
+      .map((entry) => indexOf.get(entry))
+      .join(',');
+  }, [filteredEntries, sortMode, resolveNextRecovery]);
   const sortedEntries = useMemo(
-    () => sortQuotaEntries(filteredEntries, sortMode, resolveNextRecovery),
-    [filteredEntries, sortMode, resolveNextRecovery]
+    () =>
+      sortedIndexKey === ''
+        ? []
+        : sortedIndexKey.split(',').flatMap((token) => {
+            const entry = filteredEntries[Number(token)];
+            return entry ? [entry] : [];
+          }),
+    [filteredEntries, sortedIndexKey]
   );
 
   const { pageItems, currentPage, totalPages } = useMemo(
@@ -165,6 +205,22 @@ export function QuotaPage() {
     () =>
       QUOTA_SORT_MODES.map((mode) => ({ value: mode, label: t(`quota_management.sort_${mode}`) })),
     [t]
+  );
+
+  // filteredEntries, not pageItems: "how much is left" is a question about the
+  // whole filtered set, and a per-page total would change under the pager while
+  // the fleet did not.
+  const weeklyCapacity = useMemo(
+    () => summarizeCapacity(filteredEntries, getQuota),
+    [filteredEntries, getQuota]
+  );
+  const fiveHourCapacity = useMemo(
+    () => summarizeCapacity(filteredEntries, getQuota, 'fiveHour'),
+    [filteredEntries, getQuota]
+  );
+  const bankedResets = useMemo(
+    () => summarizeBankedResets(filteredEntries, getQuota),
+    [filteredEntries, getQuota]
   );
 
   const { loadedCount, attentionCount } = useMemo(() => {
@@ -198,6 +254,45 @@ export function QuotaPage() {
       });
     });
   }, [entries, loading]);
+
+  // 免费填充：auth-files 自带的限流表头就是额度本身，先把卡片铺满，再决定要不要联网。
+  // A cleared cache seeds again before the effect below decides what each card still
+  // needs, or every card the listing could paint for free would be primed instead.
+  const cacheGeneration = useQuotaStore((state) => state.cacheGeneration);
+  useEffect(() => {
+    if (loading) return;
+    QUOTA_TAB_ORDER.forEach((type) => {
+      const adapter = QUOTA_ADAPTERS[type];
+      if (!adapter.deriveQuota) return;
+      getQuotaSetter(adapter)((prev) => seedDerivedQuota(entries, prev, adapter, t) ?? prev);
+    });
+  }, [entries, loading, t, cacheGeneration]);
+
+  // 免费读取：免费填充给不出的数据每卡每代只取一次（表头里什么都没有的卡整卡 prime，
+  // 已填充的卡只补 Claude 储备重置），走同一限流队列。Re-run on every store change, since a
+  // seed or a failed prime is what makes a card want its read; what was asked for is kept
+  // per cache generation across mounts (see freeReadsAskedIn).
+  useEffect(() => {
+    if (loading) return;
+    const generation = captureQuotaCacheGeneration();
+    const asked = freeReadsAskedIn(generation);
+    QUOTA_TAB_ORDER.forEach((type) => {
+      const adapter = QUOTA_ADAPTERS[type];
+      void scheduleFreeReads(entries, {
+        adapter,
+        t,
+        queue: quotaFetchQueueFor(type),
+        asked,
+        isCurrent: () => captureQuotaCacheGeneration() === generation,
+        // The store, not this render's snapshot: the seed effect above has already
+        // painted what the listing carries, and those cards need no prime.
+        read: () => getQuotaMap(adapter),
+        write: (update) => {
+          commitIfQuotaCacheCurrent(generation, () => getQuotaSetter(adapter)(update));
+        },
+      });
+    });
+  }, [entries, loading, quotaByType, t]);
 
   /* ---------- 加载与操作 ---------- */
 
@@ -255,6 +350,7 @@ export function QuotaPage() {
         totalCount={entries.length}
         loadedCount={loadedCount}
         attentionCount={attentionCount}
+        disabledCount={disabledCount}
         refreshing={loading || batchLoading}
         disableControls={disableControls}
         onRefreshAll={handleRefreshAll}
@@ -281,6 +377,15 @@ export function QuotaPage() {
             />
           </div>
         </div>
+
+        {!loading && (
+          <CapacityStrip
+            summary={weeklyCapacity}
+            fiveHour={fiveHourCapacity}
+            resolvedTheme={resolvedTheme}
+          />
+        )}
+        {!loading && <BankedResets summary={bankedResets} />}
 
         {error && (
           <div className={styles.errorBanner} role="alert">
@@ -322,7 +427,8 @@ export function QuotaPage() {
                 entry={entry}
                 quota={getQuota(entry)}
                 resolvedTheme={resolvedTheme}
-                canRefresh={canUseActions && !entry.file.disabled}
+                disabled={isDisabledQuotaEntry(entry)}
+                canRefresh={canUseActions}
                 resetting={resettingQuotaName === entry.file.name}
                 entranceDelayMs={cardEntranceDelay(index)}
                 onRefresh={() => void refreshQuota(entry.file, QUOTA_ADAPTERS[entry.type])}

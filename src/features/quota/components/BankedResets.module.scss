@@ -1,0 +1,80 @@
+@use '../../../styles/mixins' as *;
+
+/* 车队储备重置：每类一行，最早到期的在前；数值沿用容量条的 mono / tabular 语汇。 */
+
+/* The layout follows the strip's own width, not the viewport's: beside an open sidebar a
+ * wide window still leaves a narrow strip. */
+.banked {
+  container-type: inline-size;
+}
+
+/* Wide: one aligned row per group. The three figures never wrap, so the grid holds only
+ * where they fit beside a readable name (Russian's are the longest, ~620px). */
+.list {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) auto auto auto;
+  gap: 6px 18px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.item {
+  display: contents;
+}
+
+.name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.count,
+.usable,
+.idle,
+.deadline {
+  font-family: $font-mono;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.count {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.usable {
+  color: var(--viz-success);
+}
+
+.idle,
+.deadline {
+  color: var(--text-secondary);
+}
+
+/* Narrow: each group is a block, its name on a line of its own and the figures below,
+ * wrapping among themselves. A two-column grid put a group's figures in the name column
+ * and let them run into the deadline. */
+@container (max-width: 760px) {
+  .list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 14px;
+    min-width: 0;
+  }
+
+  .name {
+    flex: 1 0 100%;
+  }
+}

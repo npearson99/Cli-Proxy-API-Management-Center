@@ -7,12 +7,21 @@ import {
   useQuotaStore,
 } from '@/stores';
 import type { AuthFileItem } from '@/types';
-import { getStatusFromError, resolveQuotaErrorMessage } from '@/utils/quota';
+import { getStatusFromError, isDisabledAuthFile, resolveQuotaErrorMessage } from '@/utils/quota';
 import { isRuntimeOnlyAuthFile, type QuotaProviderType } from '@/features/authFiles/constants';
 import { Button } from '@/components/ui/Button';
 import { IconRefreshCw } from '@/components/ui/icons';
 import { bindQuotaClasses } from '@/features/quota/types';
+import { quotaFetchQueueFor } from '@/features/quota/fetchQueue';
 import { QUOTA_ADAPTERS, type QuotaCardState } from '@/features/quota/providers';
+import {
+  buildResetConfirmation,
+  isResetOutcomeUnknown,
+  resetButtonLabel,
+  resetFailedNotice,
+  resetFailedNoticeDuration,
+  resetSuccessNotice,
+} from '@/features/quota/resetCopy';
 import styles from './AuthFileQuota.module.scss';
 
 /** 认证文件卡片外衣：紧凑额度样式绑定成类型化契约（缺键在模块初始化即抛）。 */
@@ -68,7 +77,11 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
     }));
 
     try {
-      const data = await adapter.fetchQuota(file, t);
+      // Through the same per-provider queue the quota page uses: the budget being
+      // respected is the upstream limiter's, and it does not care which page a
+      // request came from — a card refreshed here while a batch drains there
+      // would otherwise land outside the cap that exists to stop the 429s.
+      const data = await quotaFetchQueueFor(adapter.type).run(() => adapter.fetchQuota(file, t));
       commitIfQuotaCacheCurrent(cacheGeneration, () => {
         updateQuotaState((prev) => ({
           ...prev,
@@ -101,29 +114,37 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
 
     const resetQuota = adapter.resetQuota;
     if (!resetQuota) return;
+    const confirmation = buildResetConfirmation(adapter, file, quota, t);
+    if (!confirmation) return;
 
     showConfirmation({
-      title: t('codex_quota.reset_confirm_title'),
-      message: t('codex_quota.reset_confirm_message', { name: file.name }),
-      confirmText: t('codex_quota.reset_confirm_button'),
+      title: confirmation.title,
+      message: confirmation.message,
+      confirmText: confirmation.confirmText,
       variant: 'primary',
       onConfirm: async () => {
         const cacheGeneration = captureQuotaCacheGeneration();
         setResettingQuota(true);
         try {
-          const data = await resetQuota(file, t);
+          const data = await resetQuota(file, t, confirmation.option);
           commitIfQuotaCacheCurrent(cacheGeneration, () => {
             updateQuotaState((prev) => ({
               ...prev,
               [file.name]: adapter.buildSuccessState(data),
             }));
-            showNotification(t('codex_quota.reset_success', { name: file.name }), 'success');
+            showNotification(resetSuccessNotice(adapter, file, data, t), 'success');
           });
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : t('common.unknown_error');
-          commitIfQuotaCacheCurrent(cacheGeneration, () => {
-            showNotification(t('codex_quota.reset_failed', { name: file.name, message }), 'error');
-          });
+          const notify = () =>
+            showNotification(
+              resetFailedNotice(adapter, file, message, t),
+              'error',
+              resetFailedNoticeDuration(err)
+            );
+          if (!commitIfQuotaCacheCurrent(cacheGeneration, notify) && isResetOutcomeUnknown(err)) {
+            notify();
+          }
         } finally {
           setResettingQuota(false);
         }
@@ -133,7 +154,7 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
     adapter,
     disableControls,
     file,
-    quota?.status,
+    quota,
     resettingQuota,
     showConfirmation,
     showNotification,
@@ -155,11 +176,11 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
         onClick={() => resetQuotaForFile()}
         disabled={!canUseResetQuota}
         loading={resettingQuota}
-        title={t('codex_quota.reset_button')}
-        aria-label={t('codex_quota.reset_button')}
+        title={resetButtonLabel(adapter, t)}
+        aria-label={resetButtonLabel(adapter, t)}
       >
         {!resettingQuota && <IconRefreshCw size={14} />}
-        {t('codex_quota.reset_button')}
+        {resetButtonLabel(adapter, t)}
       </Button>
     ) : undefined;
   const quotaErrorMessage = resolveQuotaErrorMessage(
@@ -182,13 +203,30 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
           {t(`${adapter.i18nPrefix}.idle`)}
         </button>
       ) : quotaStatus === 'error' ? (
-        <div className={styles.quotaError}>
-          {t(`${adapter.i18nPrefix}.load_failed`, {
-            message: quotaErrorMessage,
-          })}
-        </div>
+        <>
+          <div className={styles.quotaError}>
+            {t(`${adapter.i18nPrefix}.load_failed`, {
+              message: quotaErrorMessage,
+            })}
+          </div>
+          {/* The quota page paints a seat nothing has painted on its own (a prime), so an
+              error here may be one nobody on this page asked for: it keeps the way in
+              the idle card offered, as the quota page's error card does. */}
+          <button
+            type="button"
+            className={`${styles.quotaMessage} ${styles.quotaMessageAction}`}
+            onClick={() => void refreshQuotaForFile()}
+            disabled={!canRefreshQuota}
+          >
+            {t('auth_files.quota_refresh_single')}
+          </button>
+        </>
       ) : quota ? (
-        <adapter.Body quota={quota} classes={compactQuotaClasses} />
+        <adapter.Body
+          quota={quota}
+          classes={compactQuotaClasses}
+          disabled={isDisabledAuthFile(file)}
+        />
       ) : (
         <div className={styles.quotaMessage}>{t(`${adapter.i18nPrefix}.idle`)}</div>
       )}

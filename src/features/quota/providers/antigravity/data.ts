@@ -27,7 +27,6 @@ import {
   createStatusError,
   getStatusFromError,
   isAntigravityFile,
-  isDisabledAuthFile,
 } from '@/utils/quota';
 import { normalizeAuthIndex } from '@/utils/authIndex';
 import type { QuotaProviderData } from '../types';
@@ -116,6 +115,11 @@ const toAntigravityQuotaSubscription = (
   };
 };
 
+const isValidationRequiredError = (statusCode: number, bodyText: unknown): boolean =>
+  statusCode === 403 &&
+  typeof bodyText === 'string' &&
+  bodyText.toUpperCase().includes('VALIDATION_REQUIRED');
+
 const fetchAntigravityQuota = async (
   file: AuthFileItem,
   t: TFunction
@@ -156,6 +160,10 @@ const fetchAntigravityQuota = async (
         lastStatus = result.statusCode;
         if (result.statusCode === 403 || result.statusCode === 404) {
           priorityStatus ??= result.statusCode;
+        }
+        // Account-level verification gates fail identically on every Cloud Code host.
+        if (isValidationRequiredError(result.statusCode, result.bodyText)) {
+          break;
         }
         continue;
       }
@@ -202,8 +210,11 @@ const fetchAntigravityQuota = async (
 export const ANTIGRAVITY_CONFIG: QuotaProviderData<AntigravityQuotaState, AntigravityQuotaData> = {
   type: 'antigravity',
   i18nPrefix: 'antigravity_quota',
-  filterFn: (file) => isAntigravityFile(file) && !isDisabledAuthFile(file),
+  filterFn: isAntigravityFile,
   fetchQuota: fetchAntigravityQuota,
+  // Cloud Code emits no passive rate-limit headers on auth-files, so one paced read
+  // per unpainted seat populates the quota cards on page open.
+  primeQuota: fetchAntigravityQuota,
   storeSelector: (state) => state.antigravityQuota,
   storeSetter: 'setAntigravityQuota',
   buildLoadingState: () => ({
