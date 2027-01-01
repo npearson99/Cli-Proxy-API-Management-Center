@@ -9,6 +9,7 @@ export type ResolvedTheme = 'light' | 'dark';
 
 // API payload types
 export interface AntigravityQuotaSummaryBucketPayload {
+  disabled?: boolean;
   bucketId?: string;
   bucket_id?: string;
   displayName?: string;

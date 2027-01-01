@@ -16,7 +16,7 @@ import {
 } from '@/features/quota/weeklyCapacity';
 import { buildClaudeQuotaWindows } from '@/features/quota/providers/claude/data';
 import type { QuotaProviderType } from '@/features/quota/providers/types';
-import { WEEKLY_PERIOD_HOURS } from '@/utils/quota';
+import { buildAntigravityQuotaGroups, WEEKLY_PERIOD_HOURS } from '@/utils/quota';
 import type { TFunction } from 'i18next';
 
 const WEEK = WEEKLY_PERIOD_HOURS;
@@ -525,5 +525,42 @@ describe('five-hour capacity', () => {
       'fiveHour'
     );
     expect(summary.rows.map((row) => row.accountsFree)).toEqual([0.25, 0.25]);
+  });
+});
+
+describe('Gemini capacity from management payloads', () => {
+  const weekly = { bucketId: 'gemini-weekly', remainingFraction: 1 };
+  const read = (short: object[]) =>
+    summarizeCapacity(
+      short.map((bucket, i) => ({
+        type: 'antigravity' as const,
+        file: { name: String(i) },
+        bucket,
+      })),
+      ({ bucket }) => ({
+        status: 'success',
+        groups: buildAntigravityQuotaGroups({
+          groups: [{ displayName: 'Gemini Models', buckets: [weekly, bucket] }],
+        }),
+      }),
+      'fiveHour'
+    ).rows[0];
+  test('canonical IDs identify both windows without period fields', () => {
+    expect(read([{ bucket_id: 'gemini-5h', remaining_fraction: 0.6 }])).toMatchObject({
+      accountsFree: 0.6,
+      measured: 1,
+    });
+  });
+  test('only confirmed omitted zeros count as measured', () => {
+    const id = { bucketId: 'gemini-5h' };
+    expect(
+      read([
+        { ...id, remainingFraction: 1 },
+        { ...id, reset_time: '2031-01-01T01:00:00Z' },
+        { ...id, disabled: true },
+        id,
+        { ...id, resetTime: 'invalid' },
+      ])
+    ).toMatchObject({ accountsFree: 1, measured: 3, total: 5 });
   });
 });
