@@ -280,6 +280,8 @@ export interface CapacityRow {
   total: number;
   /** Disabled credentials of this provider in the current filter; in no figure above. */
   disabled: number;
+  noLimitReported: number;
+  weeklyBlocked: number;
   /**
    * Per-model figures, in MODEL_SCOPED_WEEKLY_ROWS order. A model no fetched
    * credential publishes a row for is omitted: its figure would only repeat the
@@ -314,13 +316,15 @@ export function summarizeCapacity<E extends CapacityEntry>(
   const byProvider = new Map<QuotaProviderType, CapacityRow>();
 
   for (const entry of entries) {
-    if (period === 'fiveHour' && !['antigravity', 'claude', 'codex'].includes(entry.type)) continue;
+    if (period === 'fiveHour' && !['antigravity', 'claude'].includes(entry.type)) continue;
     const row = byProvider.get(entry.type) ?? {
       provider: entry.type,
       accountsFree: 0,
       measured: 0,
       total: 0,
       disabled: 0,
+      noLimitReported: 0,
+      weeklyBlocked: 0,
       scoped: (period === 'weekly' ? (MODEL_SCOPED_WEEKLY_ROWS[entry.type] ?? []) : []).map(
         (spec) => ({
           ...spec,
@@ -336,8 +340,23 @@ export function summarizeCapacity<E extends CapacityEntry>(
     }
     row.total += 1;
     const quota = quotaFor(entry);
-    const headroom =
+    let headroom =
       period === 'weekly' ? weeklyHeadroom(entry.type, quota) : fiveHourHeadroom(entry.type, quota);
+    if (period === 'fiveHour' && entry.type === 'claude') {
+      const weekly = weeklyHeadroom('claude', quota);
+      const windows = (quota as { windows?: WindowLike[] } | undefined)?.windows;
+      if (weekly === null) continue;
+      // A weekly reading alone does not imply a five-hour limit. Keep missing
+      // or malformed measurements separate from accounts reporting no row.
+      if (!windows?.some((window) => window.id === 'five-hour')) {
+        row.noLimitReported += 1;
+        continue;
+      }
+      if (weekly === 0 && headroom !== null) {
+        row.weeklyBlocked += 1;
+        headroom = 0;
+      }
+    }
     if (headroom !== null) {
       row.accountsFree += headroom;
       row.measured += 1;
@@ -359,5 +378,5 @@ export function summarizeCapacity<E extends CapacityEntry>(
     return row ? [{ ...row, scoped: row.scoped.filter((scope) => scope.ownRows > 0) }] : [];
   });
 
-  return { rows, partial: rows.some((row) => row.measured < row.total) };
+  return { rows, partial: rows.some((row) => row.measured + row.noLimitReported < row.total) };
 }

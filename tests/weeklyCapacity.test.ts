@@ -509,7 +509,7 @@ describe('five-hour capacity', () => {
     expect(summary.rows[0]).toMatchObject({ measured: 4, total: 5, disabled: 1, scoped: [] });
     expect(summary.rows[0].accountsFree).toBeCloseTo(0.82);
   });
-  test('only counts the account-wide five-hour row for Claude and Codex', () => {
+  test('counts the Claude account window and omits Codex', () => {
     const fleet = (['claude', 'codex', 'xai'] as const).map((type) => ({
       type,
       file: { name: type },
@@ -524,7 +524,28 @@ describe('five-hour capacity', () => {
         ]),
       'fiveHour'
     );
-    expect(summary.rows.map((row) => row.accountsFree)).toEqual([0.25, 0.25]);
+    expect(summary.rows.map((row) => [row.provider, row.accountsFree])).toEqual([['claude', 0.25]]);
+  });
+  test('separates weekly-only Claude accounts from missing data and blocks spent accounts', () => {
+    const fleet = Array.from({ length: 13 }, (_, i) => ({
+      type: 'claude' as const,
+      file: { name: String(i) },
+      quota: claude([
+        { id: 'seven-day', periodHours: WEEK, usedPercent: i === 12 ? 13 : 100 },
+        ...(i === 0 ? [{ id: 'five-hour', periodHours: 5, usedPercent: 0 }] : []),
+      ]),
+    }));
+    const summary = summarizeCapacity(fleet, (item) => item.quota, 'fiveHour');
+    expect(summary.partial).toBe(false);
+    expect(summary.rows[0]).toMatchObject({
+      accountsFree: 0,
+      weeklyBlocked: 1,
+      noLimitReported: 12,
+      measured: 1,
+      total: 13,
+    });
+    expect(summarizeCapacity(fleet, (item) => item.quota).rows[0].accountsFree).toBeCloseTo(0.87);
+    expect(summarizeCapacity(fleet, () => undefined, 'fiveHour').partial).toBe(true);
   });
 });
 

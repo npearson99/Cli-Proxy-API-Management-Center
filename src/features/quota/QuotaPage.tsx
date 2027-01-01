@@ -379,9 +379,12 @@ export function QuotaPage() {
         </div>
 
         {!loading && (
-          <CapacityStrip fiveHour summary={fiveHourCapacity} resolvedTheme={resolvedTheme} />
+          <CapacityStrip
+            summary={weeklyCapacity}
+            fiveHour={fiveHourCapacity}
+            resolvedTheme={resolvedTheme}
+          />
         )}
-        {!loading && <CapacityStrip summary={weeklyCapacity} resolvedTheme={resolvedTheme} />}
         {!loading && <BankedResets summary={bankedResets} />}
 
         {error && (

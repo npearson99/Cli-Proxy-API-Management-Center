@@ -12,7 +12,7 @@ import styles from './WeeklyCapacity.module.scss';
 
 export type CapacityStripProps = {
   summary: CapacitySummary;
-  fiveHour?: boolean;
+  fiveHour: CapacitySummary;
   resolvedTheme: ResolvedTheme;
 };
 
@@ -53,86 +53,118 @@ function AccountsFigure({ figure, className }: { figure: Figure; className: stri
   );
 }
 
+function WindowFigure({ row }: { row: CapacityRow }) {
+  const { t } = useTranslation();
+  const missing = row.total - row.measured - row.noLimitReported;
+  return (
+    <div className={styles.body}>
+      {row.total === 0 ? (
+        <span className={styles.note}>{t('quota_management.capacity_none_enabled')}</span>
+      ) : row.measured > 0 ? (
+        <AccountsFigure figure={row} className={styles.value} />
+      ) : row.noLimitReported === 0 ? (
+        <span className={styles.note}>{t('quota_management.capacity_none_measured')}</span>
+      ) : null}
+      {row.scoped.map((scope) => (
+        <span key={scope.id} className={styles.scoped}>
+          <span className={styles.label}>{t(scope.labelKey)}</span>
+          <AccountsFigure
+            figure={{ accountsFree: scope.accountsFree, measured: row.measured }}
+            className={styles.scopedValue}
+          />
+        </span>
+      ))}
+      {row.weeklyBlocked > 0 && (
+        <span className={styles.note}>
+          {t('quota_management.capacity_weekly_blocked', { count: row.weeklyBlocked })}
+        </span>
+      )}
+      {row.noLimitReported > 0 && (
+        <span className={styles.note}>
+          {t('quota_management.capacity_no_limit', { count: row.noLimitReported })}
+        </span>
+      )}
+      {missing > 0 && (row.measured > 0 || row.noLimitReported > 0) && (
+        <span className={styles.note}>
+          {t('quota_management.capacity_unmeasured', { count: missing })}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function CapacityStrip({ summary, resolvedTheme, fiveHour }: CapacityStripProps) {
   const { t } = useTranslation();
-
-  if (summary.rows.length === 0) return null;
-
-  const title = t(
-    fiveHour ? 'quota_management.capacity_five_hour' : 'quota_management.capacity_title'
-  );
+  if (!summary.rows.length) return null;
+  const hasShort = fiveHour.rows.length > 0;
   return (
-    <section className={styles.strip} data-reveal aria-label={title}>
-      <div className={styles.heading}>
-        <span className={styles.title}>{title}</span>
-        {summary.partial && (
-          <span className={styles.partialHint}>{t('quota_management.capacity_partial')}</span>
-        )}
-      </div>
-
-      <div className={styles.row}>
-        {summary.rows.map((row) => {
-          const label = getTypeLabel(t, row.provider);
-          const iconSrc = getAuthFileIcon(row.provider, resolvedTheme);
-          const unmeasured = row.total - row.measured;
-
-          return (
-            <div key={row.provider} className={styles.stat}>
-              <span
-                className={styles.iconWrap}
-                style={
-                  isThemeSurfaceIconProvider(row.provider)
-                    ? { background: getThemeSurfaceIconBackground(resolvedTheme) }
-                    : undefined
-                }
-              >
-                {iconSrc ? (
-                  <img src={iconSrc} alt="" className={styles.icon} />
-                ) : (
-                  <span className={styles.iconFallback}>{label.slice(0, 1).toUpperCase()}</span>
+    <section className={styles.strip} data-reveal>
+      <table className={styles.capacity}>
+        <thead>
+          <tr>
+            <th scope="col">{t('quota_management.capacity_provider')}</th>
+            <th scope="col">{t('quota_management.capacity_title')}</th>
+            {hasShort && <th scope="col">{t('quota_management.capacity_five_hour')}</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {summary.rows.map((row) => {
+            const label = getTypeLabel(t, row.provider);
+            const iconSrc = getAuthFileIcon(row.provider, resolvedTheme);
+            const short = fiveHour.rows.find((item) => item.provider === row.provider);
+            return (
+              <tr key={row.provider}>
+                <th scope="row">
+                  <div className={styles.stat}>
+                    <span
+                      className={styles.iconWrap}
+                      style={
+                        isThemeSurfaceIconProvider(row.provider)
+                          ? { background: getThemeSurfaceIconBackground(resolvedTheme) }
+                          : undefined
+                      }
+                    >
+                      {iconSrc ? (
+                        <img src={iconSrc} alt="" className={styles.icon} />
+                      ) : (
+                        label.slice(0, 1)
+                      )}
+                    </span>
+                    {label}
+                  </div>
+                  {row.disabled > 0 && (
+                    <span className={styles.note}>
+                      {t('quota_management.capacity_disabled', { count: row.disabled })}
+                    </span>
+                  )}
+                </th>
+                <td>
+                  <WindowFigure row={row} />
+                </td>
+                {hasShort && (
+                  <td>
+                    {short ? (
+                      <>
+                        <WindowFigure row={short} />
+                        {short.provider === 'antigravity' && short.measured > 0 && (
+                          <span className={styles.note}>
+                            {t('quota_management.capacity_gemini_note')}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
                 )}
-              </span>
-
-              <div className={styles.body}>
-                <span className={styles.label}>{label}</span>
-                {row.total === 0 ? (
-                  <span className={`${styles.value} ${styles.toneUnknown}`}>
-                    {t('quota_management.capacity_none_enabled')}
-                  </span>
-                ) : row.measured === 0 ? (
-                  <span className={`${styles.value} ${styles.toneUnknown}`}>
-                    {t('quota_management.capacity_none_measured')}
-                  </span>
-                ) : (
-                  <AccountsFigure figure={row} className={styles.value} />
-                )}
-                {fiveHour && row.provider === 'antigravity' && row.measured > 0 && (
-                  <span className={styles.note}>{t('quota_management.capacity_gemini_note')}</span>
-                )}
-                {row.scoped.map((scope) => (
-                  <span key={scope.id} className={styles.scoped}>
-                    <span className={styles.label}>{t(scope.labelKey)}</span>
-                    <AccountsFigure
-                      figure={{ accountsFree: scope.accountsFree, measured: row.measured }}
-                      className={styles.scopedValue}
-                    />
-                  </span>
-                ))}
-                {unmeasured > 0 && row.measured > 0 && (
-                  <span className={styles.note}>
-                    {t('quota_management.capacity_unmeasured', { count: unmeasured })}
-                  </span>
-                )}
-                {row.disabled > 0 && (
-                  <span className={styles.note}>
-                    {t('quota_management.capacity_disabled', { count: row.disabled })}
-                  </span>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {(summary.partial || fiveHour.partial) && (
+        <span className={styles.partialHint}>{t('quota_management.capacity_partial')}</span>
+      )}
     </section>
   );
 }
