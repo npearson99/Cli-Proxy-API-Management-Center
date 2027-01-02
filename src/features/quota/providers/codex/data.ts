@@ -462,6 +462,9 @@ export const CODEX_CONFIG: QuotaProviderData<CodexQuotaState, CodexQuotaData> = 
   i18nPrefix: 'codex_quota',
   filterFn: isCodexFile,
   fetchQuota: fetchCodexQuota,
+  // Auth-files carries no reset credits and can be absent or stale for idle/reset Codex seats,
+  // so one paced read per unpainted seat populates windows, plan tier, and reset credits on page open.
+  primeQuota: fetchCodexQuota,
   resetQuota: resetCodexQuota,
   canResetQuota: (quota) => (quota.rateLimitResetCreditsAvailableCount ?? 0) > 0,
   storeSelector: (state) => state.codexQuota,

@@ -970,12 +970,12 @@ describe('priming a card nothing has painted', () => {
   });
 
   test('a provider without a prime is never primed', () => {
-    const codex = QUOTA_ADAPTERS.codex;
+    const kimi = QUOTA_ADAPTERS.kimi;
     expect(
       pendingFreeReads(
-        [{ file: { name: 'c.json' }, type: 'codex' } as QuotaFileEntry],
+        [{ file: { name: 'k.json' }, type: 'kimi' } as QuotaFileEntry],
         {},
-        codex,
+        kimi,
         new Set()
       )
     ).toEqual([]);
